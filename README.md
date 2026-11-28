@@ -28,7 +28,7 @@ Notebook không nhúng code app — mọi logic nằm trên GitHub, notebook ch�
 1. Mở `omnisub.ipynb` bằng Google Colab.
 2. `Runtime → Change runtime type → T4 GPU`.
 3. Chạy các cell theo thứ tự từ trên xuống (hoặc `Runtime → Run all`).
-4. Cell 2 có form để chỉnh `GITHUB_USER` / `GITHUB_REPO` / `GITHUB_BRANCH` nếu bạn dùng bản fork riêng.
+4. Cell 2 lấy code theo `SOURCE`: `zip` (mặc định — upload `omnisub.zip` vào `/content` qua panel Files của Colab) hoặc `github` (chỉnh `GITHUB_USER` / `GITHUB_REPO` / `GITHUB_BRANCH`; repo phải public).
 5. Cell 4 (mount Google Drive) là tuỳ chọn — bật lên nếu muốn giữ giọng nói + cache model qua các phiên sau. Mỗi phiên chạy mới, Google sẽ hỏi quyền truy cập Drive lại — đây là giới hạn bảo mật của Colab, không có cách bỏ qua.
 6. Cell 7 mở giao diện web.
 
