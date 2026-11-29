@@ -112,30 +112,58 @@ def _split_sentences(paragraph: str) -> List[str]:
     return [p for p in parts if p]
 
 
+# Từ chức năng: không nên là từ cuối của một dòng phụ đề (đọc dòng sau mới hiểu nghĩa)
+_WEAK = {
+    "a", "an", "the", "of", "to", "in", "on", "at", "for", "from", "by", "with", "into", "onto", "about",
+    "and", "or", "but", "nor", "so", "yet", "if", "than", "as", "that", "which", "who", "whom", "whose",
+    "my", "your", "his", "her", "its", "our", "their", "this", "these", "those", "is", "are", "was", "were",
+    "be", "been", "am", "not", "no", "very", "too", "each", "every",
+    "và", "của", "là", "để", "với", "các", "những", "một", "cho", "trong", "ở", "khi", "nếu", "thì", "mà",
+    "như", "bởi", "vì", "nhưng", "hoặc", "rằng", "đã", "sẽ", "đang", "cũng", "rất", "từ", "tại", "về",
+}
+
+
+def _is_weak(word: str) -> bool:
+    return word.strip(".,;:!?…\"'“”‘’()[]—–-").lower() in _WEAK
+
+
 def _split_long(sentence: str, limit: int) -> List[str]:
-    """Cắt câu dài hơn `limit` ký tự thành nhiều đoạn, ưu tiên ngắt ở dấu phẩy/chấm phẩy."""
+    """Chia câu dài hơn `limit` ký tự thành các đoạn GẦN BẰNG NHAU (không để lại mảnh vụn ở cuối),
+    ưu tiên ngắt ở dấu phẩy/chấm phẩy và tránh kết thúc đoạn bằng từ chức năng (the, of, and, của, và…)."""
+    words = sentence.split()
+    total = len(" ".join(words))
+    parts_left = -(-total // limit)          # ceil: số đoạn tối thiểu
+    if parts_left <= 1 or len(words) <= 1:
+        return [" ".join(words)] if words else []
+
     out: List[str] = []
-    rest = sentence.strip()
-    while len(rest) > limit:
-        window = rest[: limit + 1]
-        cut = -1
-        # 1) dấu ngắt mệnh đề gần cuối cửa sổ nhưng không quá sớm
-        for i in range(len(window) - 1, int(limit * 0.4), -1):
-            if window[i] in _CLAUSE_PUNCT and (i + 1 >= len(window) or window[i + 1] == " "):
-                cut = i + 1
+    rest = words
+    while parts_left > 1 and len(rest) > 1:
+        rest_len = len(" ".join(rest))
+        target = rest_len / parts_left
+        best_k, best_cost, fallback_k = None, None, 1
+        for k in range(1, len(rest)):
+            l = len(" ".join(rest[:k]))
+            if l > limit:
                 break
-        # 2) khoảng trắng cuối cùng trong cửa sổ
-        if cut < 0:
-            cut = window.rfind(" ")
-        # 3) từ dài hơn cả giới hạn: cắt cứng ở khoảng trắng đầu tiên sau đó
-        if cut <= 0:
-            cut = rest.find(" ")
-            if cut < 0:
-                break
-        out.append(rest[:cut].strip())
-        rest = rest[cut:].strip()
-    if rest:
-        out.append(rest)
+            fallback_k = k
+            if len(" ".join(rest[k:])) > limit * (parts_left - 1):
+                continue                      # phần còn lại sẽ không vừa -> không chọn điểm cắt này
+            cost = abs(l - target)
+            last = rest[k - 1]
+            if last[-1] in ",;:—–" or last[-1] in ".!?…":
+                cost -= 6
+            if _is_weak(last):
+                cost += 20
+            if best_cost is None or cost < best_cost:
+                best_k, best_cost = k, cost
+        k = best_k if best_k is not None else fallback_k
+        out.append(" ".join(rest[:k]))
+        rest = rest[k:]
+        parts_left -= 1
+    tail = " ".join(rest)
+    if tail:
+        out.extend(_split_long(tail, limit) if len(tail) > limit and len(rest) > 1 else [tail])
     return out
 
 
@@ -153,6 +181,8 @@ def _wrap_two_lines(text: str, max_chars: int, max_lines: int) -> str:
         cost = abs(len(l1) - len(l2))
         if l1[-1] in _CLAUSE_PUNCT + ".!?…":   # ưu tiên ngắt sau dấu câu
             cost -= 6
+        if _is_weak(words[k - 1]):              # tránh dòng 1 kết thúc bằng 'the', 'of', 'and'...
+            cost += 60
         if best is None or cost < best[0]:
             best = (cost, l1 + "\n" + l2)
     if best:
@@ -160,6 +190,31 @@ def _wrap_two_lines(text: str, max_chars: int, max_lines: int) -> str:
     # có từ quá dài: ngắt gần giữa
     mid = len(words) // 2
     return " ".join(words[:mid]) + "\n" + " ".join(words[mid:])
+
+
+def _wrappable(text: str, max_chars: int, max_lines: int) -> bool:
+    """Đoạn `text` có ngắt được thành ≤ max_lines dòng, mỗi dòng ≤ max_chars không?"""
+    text = " ".join(text.split())
+    if len(text) <= max_chars:
+        return True
+    if max_lines < 2:
+        return False
+    words = text.split(" ")
+    return any(len(" ".join(words[:k])) <= max_chars and len(" ".join(words[k:])) <= max_chars
+               for k in range(1, len(words)))
+
+
+def _ensure_wrappable(piece: str, max_chars: int, max_lines: int) -> List[str]:
+    """Nếu đoạn không ngắt dòng vừa khung (do độ dài từ không may), chia nhỏ tiếp."""
+    if _wrappable(piece, max_chars, max_lines) or len(piece.split()) <= 1:
+        return [piece]
+    smaller = _split_long(piece, max(max_chars, int(len(piece) * 0.62)))
+    if len(smaller) <= 1:
+        return [piece]
+    out: List[str] = []
+    for part in smaller:
+        out.extend(_ensure_wrappable(part, max_chars, max_lines))
+    return out
 
 
 def split_script(text: str, max_chars: int = 42, max_lines: int = 2) -> List[Cue]:
@@ -176,10 +231,9 @@ def split_script(text: str, max_chars: int = 42, max_lines: int = 2) -> List[Cue
             continue
         for sent in _split_sentences(para):
             sent = " ".join(sent.split())
-            if len(sent) <= limit:
-                pieces.append(sent)
-            else:
-                pieces.extend(_split_long(sent, limit))
+            parts = [sent] if len(sent) <= limit else _split_long(sent, limit)
+            for part in parts:
+                pieces.extend(_ensure_wrappable(part, max_chars, max_lines))
 
     # gộp mảnh quá ngắn (vd "Vâng." / "Yes.") vào mảnh trước nếu còn vừa khung
     merged: List[str] = []

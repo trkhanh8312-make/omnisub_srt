@@ -263,6 +263,43 @@ class TestWhisperMissesTail(unittest.TestCase):
         self.assertEqual(su.validate_srt(res.srt, len(wav) / SR), [])
 
 
+class TestBalancedSplitting(unittest.TestCase):
+    """Câu dài phải được chia đều, không để mảnh vụn và không kết thúc dòng bằng từ chức năng."""
+
+    LONG = ("Whole communities trade numbers the way runners trade split times, and the person who sat for forty "
+            "minutes quietly outranks the person who sat for four. A person who measures stillness trains themselves "
+            "to feel stillness as a performance. Ask almost anyone who practices stillness and they will tell you, "
+            "without hesitation, that twenty minutes beats ten and an hour beats twenty, as though depth were a "
+            "liquid and the practice were a bucket you lower further and further down a well.")
+
+    def test_no_orphan_fragments(self):
+        for width in (42, 28):
+            for c in su.split_script(self.LONG, width, 2):
+                flat = c.text.replace("\n", " ")
+                self.assertGreaterEqual(len(flat), 14, f"mảnh vụn ở khung {width}: {flat!r}")
+
+    def test_rarely_ends_with_weak_word(self):
+        """Không phải lúc nào cũng tránh được (khung hẹp), nhưng phải hiếm."""
+        for width, max_ratio in ((42, 0.08), (28, 0.20)):
+            cues = su.split_script(self.LONG, width, 2)
+            bad_cue = [c for c in cues if c.text.replace("\n", " ").rstrip()[-1] not in ".!?…"
+                       and su._is_weak(c.text.split()[-1])]
+            bad_line = [ln for c in cues for ln in c.text.split("\n")[:-1] if su._is_weak(ln.split()[-1])]
+            self.assertLessEqual(len(bad_cue), 1, f"cue kết thúc bằng từ yếu (khung {width})")
+            self.assertLessEqual(len(bad_line) / max(1, len(cues)), max_ratio, f"dòng 1 kết thúc bằng từ yếu (khung {width}): {bad_line}")
+
+    def test_all_lines_fit_frame(self):
+        for width in (42, 28):
+            for c in su.split_script(self.LONG * 3, width, 2):
+                for ln in c.text.split("\n"):
+                    self.assertLessEqual(len(ln), width, ln)
+
+    def test_vi_function_words(self):
+        self.assertTrue(su._is_weak("của"))
+        self.assertTrue(su._is_weak("The,"))
+        self.assertFalse(su._is_weak("kênh"))
+
+
 class TestRefineAndValidate(unittest.TestCase):
     def test_overlap_and_short_cues_fixed(self):
         cues = [su.Cue("a", 0.0, 1.0, ["a"]), su.Cue("b", 0.8, 0.9, ["b"]), su.Cue("c", 5.0, 5.0, ["c"])]
