@@ -221,8 +221,11 @@ def words_from_asr_chunks(chunks: Sequence[dict], audio_duration: float) -> List
         toks = [w for w in (ch.get("text") or "").split() if norm_token(w)]
         if not toks or s is None:
             continue
+        if s >= audio_duration:       # timestamp vượt quá audio (hay gặp ở đoạn cuối) -> bỏ
+            continue
         if e is None or e < s:        # Whisper đôi khi trả None ở từ cuối
             e = min(audio_duration, s + 0.4)
+        e = min(e, audio_duration)
         weights = [max(1, len(norm_token(w))) for w in toks]
         total = float(sum(weights))
         t = s
@@ -272,9 +275,14 @@ def _interpolate_token_times(
 
 
 def align_with_words(
-    cues: List[Cue], words: List[Word], audio_duration: float
+    cues: List[Cue], words: List[Word], audio_duration: float,
+    voiced: Optional[Tuple[float, float]] = None,
 ) -> float:
-    """Gán start/end cho từng cue dựa trên từ Whisper. Trả về tỉ lệ khớp (0..1)."""
+    """Gán start/end cho từng cue dựa trên từ Whisper. Trả về tỉ lệ khớp (0..1).
+
+    `voiced` = (giây bắt đầu có tiếng, giây hết tiếng) đo từ chính audio. Dùng để rải các dòng
+    chưa khớp được ở ĐẦU/CUỐI: nếu Whisper bỏ sót hoặc dừng sớm ở cuối thì các dòng đuôi vẫn được
+    chia đều trên phần audio còn lại, thay vì bị dồn vào một mốc (độ dài 0)."""
     script_tokens: List[str] = []
     owner: List[int] = []
     for ci, c in enumerate(cues):
@@ -293,7 +301,14 @@ def align_with_words(
             matched += 1
     coverage = matched / len(script_tokens)
 
-    span = (words[0].start, min(audio_duration, max(words[-1].end, words[0].start)))
+    if voiced and voiced[1] > voiced[0]:
+        # đầu/cuối: lấy theo đoạn có tiếng thật, nhưng không hẹp hơn vùng Whisper đã nghe được
+        lo = min(voiced[0], words[0].start)
+        hi = min(audio_duration, max(voiced[1], words[-1].end))
+    else:
+        lo = words[0].start
+        hi = min(audio_duration, max(words[-1].end, words[0].start))
+    span = (lo, hi)
     times = _interpolate_token_times(script_tokens, anchors, span)
 
     first: dict = {}
@@ -463,9 +478,12 @@ def build_srt(
         raise ValueError("Kịch bản không có chữ nào để làm phụ đề")
     duration = len(wav) / float(sr)
 
+    v0, v1, _ = _silence_map(wav, sr)
+    voiced = (v0, v1) if v1 > v0 else None
+
     mode, coverage = "estimate", 0.0
     if words:
-        coverage = align_with_words(cues, words, duration)
+        coverage = align_with_words(cues, words, duration, voiced)
         if coverage >= MIN_COVERAGE:
             mode = "aligned"
     if mode != "aligned":
@@ -475,6 +493,17 @@ def build_srt(
     refine_timings(cues, duration)
     srt = format_srt(cues)
     problems = validate_srt(srt, duration)
+
+    if problems and mode == "aligned":
+        # Lưới an toàn: mốc từ Whisper cho ra SRT lỗi -> làm lại bằng ước lượng thay vì mất file
+        for c in cues:
+            c.start = c.end = 0.0
+        align_by_estimate(cues, wav, sr)
+        refine_timings(cues, duration)
+        srt = format_srt(cues)
+        problems = validate_srt(srt, duration)
+        mode, coverage = "estimate", 0.0
+
     if problems:
         raise RuntimeError("SRT không hợp lệ: " + "; ".join(problems[:5]))
     return SrtResult(srt=srt, mode=mode, coverage=coverage, cues=len(cues))

@@ -205,6 +205,64 @@ class TestFallback(unittest.TestCase):
             su.build_srt("  ...  ", np.zeros(SR, dtype=np.float32), SR, None, "landscape")
 
 
+class TestWhisperMissesTail(unittest.TestCase):
+    """Lỗi thực tế: Whisper bỏ sót/dừng sớm ở cuối -> các dòng cuối bị dồn vào 1 mốc (end ≤ start)."""
+
+    BASE = ("The quiet room holds a feeling that nobody wants to name, because naming it makes it real and heavy. "
+            "You keep scrolling through the same old numbers, hoping that one of them will finally say something kind. ")
+
+    def _setup(self):
+        script = " ".join(self.BASE for _ in range(18))
+        chunks, end = fake_whisper(script, word_dur=0.28)
+        dur = end + 0.5
+        wav = synth_wave([(dur - 0.3, 0.3)])
+        return script, chunks, dur, wav
+
+    def test_truncated_whisper_still_gives_valid_srt(self):
+        script, chunks, dur, wav = self._setup()
+        for keep in (1.0, 0.93, 0.80, 0.65):
+            words = su.words_from_asr_chunks(chunks[: int(len(chunks) * keep)], dur)
+            res = su.build_srt(script, wav, SR, words, "landscape")
+            self.assertEqual(su.validate_srt(res.srt, len(wav) / SR), [], f"keep={keep}")
+
+    def test_tail_cues_spread_over_remaining_audio(self):
+        script, chunks, dur, wav = self._setup()
+        words = su.words_from_asr_chunks(chunks[: int(len(chunks) * 0.85)], dur)
+        res = su.build_srt(script, wav, SR, words, "landscape")
+        self.assertEqual(res.mode, "aligned")
+        ends = [int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000
+                for h, m, s, ms in re.findall(r"--> (\d\d):(\d\d):(\d\d),(\d{3})", res.srt)]
+        self.assertGreater(ends[-1], dur - 2.0)            # dòng cuối phải chạm gần hết audio
+        starts = [int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000
+                  for h, m, s, ms in re.findall(r"(\d\d):(\d\d):(\d\d),(\d{3}) -->", res.srt)]
+        self.assertTrue(all(b > a for a, b in zip(starts, starts[1:])))   # mốc bắt đầu tăng nghiêm ngặt
+
+    def test_words_beyond_audio_are_dropped(self):
+        words = su.words_from_asr_chunks(
+            [{"text": " ok", "timestamp": (1.0, 1.4)}, {"text": " late", "timestamp": (12.0, 12.5)}], audio_duration=10.0)
+        self.assertEqual([w.text for w in words], ["ok"])
+
+    def test_safety_net_falls_back_to_estimate(self):
+        """Nếu mốc Whisper cho SRT lỗi, build_srt phải tự chuyển sang ước lượng chứ không ném lỗi."""
+        script, chunks, dur, wav = self._setup()
+        words = su.words_from_asr_chunks(chunks, dur)
+        orig = su.align_with_words
+
+        def broken(cues, words, audio_duration, voiced=None):
+            cov = orig(cues, words, audio_duration, voiced)
+            for c in cues[-3:]:                 # ép 3 dòng cuối cùng một mốc -> end == start
+                c.start = c.end = audio_duration
+            return cov
+
+        su.align_with_words = broken
+        try:
+            res = su.build_srt(script, wav, SR, words, "landscape")
+        finally:
+            su.align_with_words = orig
+        self.assertEqual(res.mode, "estimate")
+        self.assertEqual(su.validate_srt(res.srt, len(wav) / SR), [])
+
+
 class TestRefineAndValidate(unittest.TestCase):
     def test_overlap_and_short_cues_fixed(self):
         cues = [su.Cue("a", 0.0, 1.0, ["a"]), su.Cue("b", 0.8, 0.9, ["b"]), su.Cue("c", 5.0, 5.0, ["c"])]

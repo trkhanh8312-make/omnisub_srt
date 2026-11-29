@@ -205,6 +205,9 @@ def _make_srt_for_job(job: dict, raw_text: str, wav: np.ndarray, srt_opts: dict)
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
+    if words:
+        logger.info(f"Whisper (mức {level}): {len(words)} từ, từ cuối kết thúc ở {words[-1].end:.1f}s "
+                    f"/ audio dài {len(mono) / SR:.1f}s")
     res = build_srt(raw_text, mono, SR, words, srt_opts["profile"])
     job["srt_bytes"] = res.srt.encode("utf-8")
     job["srt_mode"] = res.mode
